@@ -1,0 +1,315 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: usuarios
+    // Fields: nome, email, role, createdAt, updatedAt
+    //
+    // Collection: clientes
+    // Fields: nomeFantasia, status, usuarioId, ... (many optional fields)
+    //
+    // Collection: leads
+    // Fields: nome, status, responsavelId, ...
+    //
+    // Collection: propostas
+    // Fields: titulo, valor, status, clienteId, leadId, vendedorId, ...
+    //
+    // Collection: chamados
+    // Fields: titulo, status, clienteId, tecnicoId, ...
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (request.auth.token.email == "Tercariol92@gmail.com" ||
+         request.auth.token.email == "jefferson@mundotechsolucoes.com.br" ||
+         request.auth.token.email == "jefferson@mundotechequipamentos.com.br" ||
+         (exists(/databases/$(database)/documents/usuarios/$(request.auth.uid)) && 
+          get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data.role == 'admin'));
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isDocOwner() {
+      return isAuthenticated() && request.auth.uid == resource.data.usuarioId;
+    }
+
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isValidEmail(email) {
+      return email is string && (email == "" || email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$"));
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidUser(data) {
+      return data.nome is string && data.nome.size() > 0 && data.nome.size() < 100 &&
+             data.email is string && isValidEmail(data.email) &&
+             data.role in ['admin', 'tecnico', 'cliente'];
+    }
+
+    function isValidLead(data) {
+      return data.nome is string && data.nome.size() > 0 && data.nome.size() < 200 &&
+             data.status in ['Novo', 'Em contato', 'Qualificado', 'Proposta enviada', 'Negociação', 'Fechado', 'Perdido'] &&
+             (data.get('email', null) == null || isValidEmail(data.email)) &&
+             (data.get('empresa', null) == null || data.empresa is string) &&
+             (data.get('telefone', null) == null || data.telefone is string) &&
+             (data.get('whatsapp', null) == null || data.whatsapp is string);
+    }
+
+    function isValidCliente(data) {
+      return data.nomeFantasia is string && data.nomeFantasia.size() > 0 && data.nomeFantasia.size() < 200 &&
+             data.status in ['Ativo', 'Inativo', 'Bloqueado'] &&
+             data.tipoPessoa in ['Jurídica', 'Física'] &&
+             (data.get('emailPrincipal', null) == null || isValidEmail(data.emailPrincipal));
+    }
+
+    function isValidProduto(data) {
+      return data.nome is string && data.nome.size() > 0 && data.nome.size() < 200 &&
+             data.categoria in ['Catraca', 'Facial', 'Ponto', 'Software', 'Outros'] &&
+             (data.custo == null || data.custo is number) &&
+             (data.valorVenda == null || data.valorVenda is number) &&
+             (data.ativo == null || data.ativo is bool) &&
+             (data.imageUrl == null || data.imageUrl is string) &&
+             (data.beneficios == null || data.beneficios is string);
+    }
+
+    function isValidItemProposta(item) {
+      return item.produtoId is string &&
+             item.nome is string &&
+             item.quantidade is number &&
+             item.valorUnitario is number &&
+             item.total is number;
+    }
+
+    function isValidProposta(data) {
+      return data.titulo is string && data.titulo.size() > 0 && data.titulo.size() < 200 &&
+             data.valor is number &&
+             data.status in ['Rascunho', 'Enviado', 'Aprovado', 'Recusado', 'Cancelado'] &&
+             (data.get('itens', null) == null || (data.itens is list && data.itens.size() < 100));
+    }
+
+    function isValidConfiguracaoEmpresa(data) {
+      return (data.get('nome', null) == null || (data.nome is string && data.nome.size() < 200)) &&
+             (data.get('website', null) == null || (data.website is string && data.website.size() < 200)) &&
+             (data.get('email', null) == null || (data.email is string && data.email.size() < 200)) &&
+             (data.get('telefone', null) == null || (data.telefone is string && data.telefone.size() < 50)) &&
+             (data.get('logoUrl', null) == null || (data.logoUrl is string && data.logoUrl.size() < 1000)) &&
+             (data.get('capaUrl', null) == null || (data.capaUrl is string && data.capaUrl.size() < 1000));
+    }
+
+    function isValidConversation(data) {
+      return data.contactName is string && data.contactName.size() > 0 &&
+             data.contactPhone is string && data.contactPhone.size() > 0 &&
+             data.channel == 'whatsapp' &&
+             data.status in ['novo', 'em_atendimento', 'aguardando_cliente', 'aguardando_interno', 'finalizado', 'convertido_chamado', 'convertido_lead'];
+    }
+
+    function isValidChatMessage(data) {
+      return data.conversationId is string &&
+             data.direction in ['inbound', 'outbound'] &&
+             data.type in ['text', 'image', 'document', 'template'] &&
+             data.status in ['sent', 'delivered', 'read', 'failed'];
+    }
+
+    function isValidWhatsAppConfig(data) {
+      return data.accessToken is string &&
+             data.phoneNumberId is string &&
+             data.businessAccountId is string;
+    }
+
+    function isValidChamado(data) {
+      return data.clienteId is string &&
+             data.unidadeId is string &&
+             data.titulo is string && data.titulo.size() > 0 && data.titulo.size() < 200 &&
+             data.status in ['aberto', 'em_atendimento', 'aguardando_cliente', 'aguardando_peca', 'concluido', 'cancelado'] &&
+             data.prioridade in ['baixa', 'media', 'alta', 'critica'];
+    }
+
+    function isValidReminder(data) {
+      return data.type in ['abertura', 'retorno', 'visita', 'fechamento'] &&
+             data.dateTime is string &&
+             data.responsibleId is string &&
+             data.ticketId is string;
+    }
+
+    function isValidNotification(data) {
+      return data.userId is string &&
+             data.title is string && data.title.size() > 0 &&
+             data.message is string && data.message.size() > 0 &&
+             data.type in ['info', 'warning', 'error', 'success'];
+    }
+
+    // ===============================================================
+    // Rules
+    // ===============================================================
+
+    // Global Admin Rule
+    match /{document=**} {
+      allow read, write: if isAdmin();
+    }
+
+    match /configuracoes/empresa {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /conversations/{convId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidConversation(request.resource.data);
+      allow update: if isAuthenticated() && isValidConversation(request.resource.data);
+      allow delete: if isAdmin();
+
+      match /messages/{msgId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && isValidChatMessage(request.resource.data);
+        allow update: if isAuthenticated() && isValidChatMessage(request.resource.data);
+        allow delete: if isAdmin();
+      }
+    }
+
+    match /whatsapp_config/{configId} {
+      allow read: if isAdmin();
+      allow write: if isAdmin() && isValidWhatsAppConfig(request.resource.data);
+    }
+
+    match /whatsapp_templates/{templateId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /usuarios/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && (isOwner(userId) || isAdmin()) && isValidUser(request.resource.data);
+      allow update: if isAuthenticated() && (isOwner(userId) || isAdmin()) && isValidUser(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /clientes/{clienteId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidCliente(request.resource.data);
+      allow update: if isAuthenticated() && (isAdmin() || request.auth.uid == resource.data.usuarioId) && isValidCliente(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /tecnicos/{tecnicoId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin();
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /equipamentos_cliente/{eqId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated();
+      allow delete: if isAuthenticated();
+    }
+
+    match /unidades/{unidadeId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin();
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /equipamentos/{eqId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin();
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /leads/{leadId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidLead(request.resource.data);
+      allow update: if isAuthenticated() && isValidLead(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /propostas/{propostaId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidProposta(request.resource.data);
+      allow update: if isAuthenticated() && isValidProposta(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /chamados/{chamadoId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidChamado(request.resource.data);
+      allow update: if isAuthenticated() && isValidChamado(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    match /reminders/{reminderId} {
+      allow list: if isAuthenticated();
+      allow get: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidReminder(request.resource.data);
+      allow update: if isAuthenticated() && (isAdmin() || resource.data.responsibleId == request.auth.uid);
+      allow delete: if isAdmin();
+    }
+
+    match /notifications/{notifId} {
+      allow read: if isAuthenticated() && isOwner(resource.data.userId);
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated() && isOwner(resource.data.userId);
+      allow delete: if isAuthenticated() && isOwner(resource.data.userId);
+    }
+
+    match /acoes_comerciais/{acaoId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated();
+      allow delete: if isAdmin();
+    }
+
+    match /motivos_perda/{motivoId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin();
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /agenda_comercial/{taskId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated();
+      allow delete: if isAdmin();
+    }
+
+    match /metas/{metaId} {
+      allow read: if isAuthenticated();
+      allow create: if isAdmin();
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    match /produtos/{produtoId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidProduto(request.resource.data);
+      allow update: if isAuthenticated() && isValidProduto(request.resource.data);
+      allow delete: if isAdmin();
+    }
+  }
+}
